@@ -3,7 +3,7 @@
 current step, last event, injections flagged, elapsed, kill-switch button.
 Run: python3 monitor.py [--port 8765] [--traces traces]
 """
-import argparse, json, glob
+import argparse, html, json, glob
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -20,9 +20,9 @@ def render():
     events = [json.loads(l) for l in Path(f).read_text().splitlines() if l.strip()]
     last = events[-1] if events else {}
     inj = [e for e in events if e.get("event") == "injection_flagged"]
-    rows = "".join(f"<tr><td>{e.get('ts','')}</td><td>{e.get('step','')}</td><td>{e.get('event','')}</td></tr>" for e in events[-30:])
+    rows = "".join(f"<tr><td>{html.escape(str(e.get('ts','')))}</td><td>{html.escape(str(e.get('step','')))}</td><td>{html.escape(str(e.get('event','')))}</td></tr>" for e in events[-30:])
     return f"""<h1>PR Guardian — live view</h1>
-<p>Trace: <code>{Path(f).name}</code> · Events: {len(events)} · Current step: <b>{last.get('step','-')}</b> · Last event: <b>{last.get('event','-')}</b> · Injections flagged: <b>{len(inj)}</b></p>
+<p>Trace: <code>{html.escape(Path(f).name)}</code> · Events: {len(events)} · Current step: <b>{html.escape(str(last.get('step','-')))}</b> · Last event: <b>{html.escape(str(last.get('event','-')))}</b> · Injections flagged: <b>{len(inj)}</b></p>
 <form method="POST" action="/stop"><button style="font-size:18px;padding:8px 16px">⏹ Kill switch (write STOP)</button></form>
 <table border="1" cellpadding="4"><tr><th>Time (UTC)</th><th>Step</th><th>Event</th></tr>{rows}</table>
 <p>Auto-refresh: reload the page. Localhost only.</p>"""

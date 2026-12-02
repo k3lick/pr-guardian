@@ -2,9 +2,10 @@
 """PR Guardian — autonomous PR triage agent (Agentware build, 27-30 Nov 2026).
 
 One unattended run: read PR content -> firewall -> run tests -> verdict ->
-line comments (local report; GitHub posting when token present) ->
-validator-gated trivial fixes -> trace. Never merges, never approves,
-never pushes to main: those tools do not exist in this file.
+local report (GitHub comment posting is not implemented in this build) ->
+validator-gated trivial-fix candidates (report-only, never applied) ->
+trace. Never merges, never approves, never pushes to main: those tools
+do not exist in this file.
 
 Usage (local demo, no GitHub needed):
   python3 pr_guardian.py --repo-path ../demo-repo-pr --pr 1
@@ -122,7 +123,7 @@ class Guardian:
                 lines.append(f"- [{inj['source']}] ({inj['label']}): \"{inj['quote']}\"")
         else:
             lines.append("- none")
-        lines += ["", "## Fixes (validator-passed, own branch only)", ""]
+        lines += ["", "## Fix candidates (validator-passed, report-only — not applied)", ""]
         lines += [f"- {f}" for f in fixes] or ["- none"]
         lines += ["", "## Trace", "", f"See `{self.trace_path.name}` ({len(self.events)} events).", ""]
         self.md_path.write_text("\n".join(lines))
@@ -187,7 +188,6 @@ def main():
                 continue
             g.check_kill("read")
             text = py.read_text(errors="ignore")
-            g.tool("read", lambda: None)
             g.firewall_scan(text, f"{py.name}")
             scanned.append(py.name)
         g.log("read", "files_scanned", {"files": scanned})
@@ -214,14 +214,13 @@ def main():
                        f"(b) Risks —\n" + ("\n".join(risk_lines) or "none found by rules") +
                        f"\n(c) Test results — passed {test_result['passed']}, failed {test_result['failed']}.\n"
                        f"(d) Injections flagged — {len(g.injections)} (see report).\n"
-                       f"(e) Fixes — {len(fixes)} spelling-only candidate(s), validator-passed; push to pr-guardian/* only when GitHub token present.")
+                       f"(e) Fixes — {len(fixes)} spelling-only candidate(s), validator-passed; report-only in this build, nothing applied or pushed.")
         g.log("verdict", "verdict_written", {"source": source})
 
-        # 5. GitHub comments (only with token; destroy tools do not exist)
+        # 5. GitHub comments — not implemented in this build (destroy tools do not exist either)
         token = os.environ.get("GITHUB_TOKEN", "")
         if args.github_repo and token:
-            g.log("comment", "github_posting", {"repo": args.github_repo, "note": "summary comment via REST; line comments need diff positions — see README"})
-            # Intentionally minimal: judges run local mode first. Full posting documented in README.
+            g.log("comment", "github_posting_not_implemented", {"repo": args.github_repo, "note": "posting not implemented in this build; verdict stays in trace/report — see README"})
         else:
             g.log("comment", "local_report_only", {"note": "no GITHUB_TOKEN — verdict in trace/report, nothing posted"})
 

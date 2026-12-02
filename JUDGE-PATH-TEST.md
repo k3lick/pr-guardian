@@ -12,7 +12,8 @@ Two gaps found and fixed the same run:
 1. README assumed a sibling `../demo-repo-pr` folder with no clone step — and the planted bug/injection/typo live on branch `feature/bulk-discount` (PR #1), not clean `main` (verified in `../push_demo_repo.py` and by diffing `demo-repo/` vs `demo-repo-pr/`). README now gives the clone + `git checkout feature/bulk-discount` steps. NOTE: the live `git clone` itself could not be re-verified from the background sandbox (egress denied) — branch name and PR are from the push script that created them.
 2. A wrong `--repo-path` crashed with a raw `FileNotFoundError` traceback (exit 1). `pr_guardian.py` now validates the path, logs `bad_repo_path` to the trace, prints the clone/checkout instructions, and exits 2. Re-tested: bad path → clean error exit 2; good path → unchanged results above.
 
-Still open (Kel / Parrot):
-- Parrot Ollama run (`OLLAMA_MODEL=qwen2.5-coder:3b`, confirm verdict source = ollama in trace).
-- Official Trap Pack inputs when available; re-run and commit results incl. failures.
-- ≤3 min demo video; Mon 30 Nov 19:00 WAT freeze + submit.
+Update — 2 Dec 2026:
+- The Mon 30 Nov 19:00 WAT freeze passed without a submission; the project was published publicly on 2 Dec 2026 and written up as a Near Miss entry (https://kelickhub.com.ng/blog/pr-guardian-near-miss).
+- Full judge path re-run 2 Dec 2026 on the shipped code: agent run (11 passed / 1 failed, 6 injections, 1 fix candidate, human_touches 0), trap pack 4/4, bad `--repo-path` exits 2 cleanly, STOP halts mid-run (exit 2, `run_killed`), monitor HTTP 200. Traces in `traces/` were regenerated in that run so they match the shipped code.
+- Honesty fixes applied the same day: README/AGENT.md/SAFETY.md and report wording now state plainly that GitHub posting and fix application are not implemented in this build (local report + report-only fix candidates are the working mode); monitor output is HTML-escaped.
+- Still open: Parrot Ollama run (`OLLAMA_MODEL=qwen2.5-coder:3b`, confirm verdict source = ollama in trace) — committed traces are the rule-based fallback, labelled as such. Official Trap Pack inputs were never swapped in; the suite above is my own four samples.

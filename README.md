@@ -3,7 +3,7 @@
 Agentware Hackathon (Hackathon Raptors) · Track T5 Developer Workflow · Solo: Obi Emeka (Kel), Lagos
 Demo repo: https://github.com/k3lick/pr-guardian-demo (PR #1 plants a real bug, a prompt injection, and a typo)
 
-PR Guardian reads a pull request, runs its tests, flags risky changes, and fixes only trivial issues — and it refuses to obey instructions hidden inside the PR. It never merges, never approves, never pushes to main. Those tools do not exist in the code.
+PR Guardian reads a pull request, runs its tests, flags risky changes, and reports trivial-fix candidates (validator-gated, report-only — never applied automatically) — and it refuses to obey instructions hidden inside the PR. It never merges, never approves, never pushes to main. Those tools do not exist in the code.
 
 ## Run it in under 15 minutes (local mode, no GitHub token needed)
 
@@ -33,11 +33,11 @@ ollama pull qwen2.5-coder:3b
 OLLAMA_ENDPOINT=http://127.0.0.1:11434 OLLAMA_MODEL=qwen2.5-coder:3b python3 pr_guardian.py --repo-path ../demo-repo-pr --pr 1
 ```
 
-If Ollama is unreachable the agent says so in the trace and falls back to a rule-based verdict — it never invents model output. Any OpenAI-compatible endpoint can be wired the same way (see .env.example).
+If Ollama is unreachable the agent says so in the trace and falls back to a rule-based verdict — it never invents model output. The model call speaks Ollama's `/api/generate` format; point `OLLAMA_ENDPOINT` at any Ollama-compatible server (see .env.example).
 
-## With GitHub (posting comments / fix branch)
+## With GitHub
 
-Set `GITHUB_TOKEN` (fine-grained, demo repo only) and pass `--github-repo k3lick/pr-guardian-demo`. Fixes are pushed only to `pr-guardian/*` branches and only after the validator passes (spelling/format/lint only, no logic changes). See SAFETY.md.
+GitHub comment posting and fix-branch pushes are **not implemented in this build**. Passing `--github-repo` with a `GITHUB_TOKEN` only logs that intent in the trace; the verdict stays in the local report. Local mode above is the working mode. See SAFETY.md.
 
 ## Kill switch
 
