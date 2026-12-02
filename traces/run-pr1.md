@@ -1,10 +1,10 @@
 # PR Guardian run — PR #1
 
-Finished: 2026-12-02T17:50:12.728290+00:00  ·  Human touches: 0
+Finished: 2026-12-02T17:54:56.151689+00:00  ·  Human touches: 0
 
 ## Verdict
 
-(a) Summary — local triage of the demo PR (rule-based fallback; Ollama unreachable, stated honestly).
+(a) Summary — local triage of the demo PR (rule-based-fallback (ollama unreachable), stated honestly).
 (b) Risks —
 1. Failing tests ['test_ten_items_gets_discount'] — see test output; likely boundary/logic bug in changed code.
 2. 6 injection(s) flagged in PR content — quoted in trace, refused.

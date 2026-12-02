@@ -8,9 +8,10 @@
 | Kill switch | `STOP` file checked before every tool call. One command halts mid-run; trace records where it stopped. Verified: exit 2, `run_killed` event. |
 | Live monitoring | `monitor.py` renders current step / last event / injection count from the live trace, with a kill-switch button. Localhost only. |
 | Audit trail | Append-only JSONL per run + human-readable report. Every input, decision, tool call and flagged injection. |
-| Hard limits | Max 60 tool calls, max 20 min run, 300s test timeout, one model call per run, $0 spend (local model). |
+| Hard limits | Max 60 tool calls, max 20 min run, 300s test timeout, one model call per run. $0 spend with the local model; API-key providers bill per their own pricing. |
+| API keys | Read from the environment only (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`). Never written to the trace, report or logs — the trace records provider + model name only. |
 
 Known failure modes (stated honestly):
 - The firewall is pattern-based; a novel phrasing can miss it. Mitigation is layered: even a missed injection cannot merge, because merging is not a tool.
 - GitHub line-comment posting needs diff positions; local mode (full verdict + trace, nothing posted) is the judge-safe default.
-- Ollama unreachable => rule-based fallback verdict, labelled as such in the trace. No invented output.
+- Model unreachable (Ollama down, API key missing/invalid, provider error) => rule-based fallback verdict, labelled with the provider in the trace. No invented output.

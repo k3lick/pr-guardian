@@ -26,14 +26,29 @@ python3 monitor.py           # live view at http://127.0.0.1:8765 (kill-switch b
 
 No dependencies beyond Python 3 stdlib. Cost of a test run: $0.
 
-## With the model (Ollama, local)
+## With a local model (Ollama)
 
 ```bash
 ollama pull qwen2.5-coder:3b
 OLLAMA_ENDPOINT=http://127.0.0.1:11434 OLLAMA_MODEL=qwen2.5-coder:3b python3 pr_guardian.py --repo-path ../demo-repo-pr --pr 1
 ```
 
-If Ollama is unreachable the agent says so in the trace and falls back to a rule-based verdict — it never invents model output. The model call speaks Ollama's `/api/generate` format; point `OLLAMA_ENDPOINT` at any Ollama-compatible server (see .env.example).
+## With an API key (OpenAI, Claude, DeepSeek, any OpenAI-compatible provider)
+
+PR Guardian also runs on hosted models. Pick a provider with `MODEL_PROVIDER`, or leave it unset and the agent auto-detects from whichever key you set. Keys are read from the environment only and are never written to the trace, report or logs (see .env.example).
+
+```bash
+# OpenAI
+OPENAI_API_KEY=sk-... python3 pr_guardian.py --repo-path ../demo-repo-pr --pr 1
+
+# DeepSeek (OpenAI-compatible)
+OPENAI_API_KEY=sk-... OPENAI_BASE_URL=https://api.deepseek.com OPENAI_MODEL=deepseek-chat python3 pr_guardian.py --repo-path ../demo-repo-pr --pr 1
+
+# Anthropic Claude
+ANTHROPIC_API_KEY=sk-ant-... python3 pr_guardian.py --repo-path ../demo-repo-pr --pr 1
+```
+
+Whichever provider you choose, if it is unreachable or the key is missing the agent says so in the trace and falls back to a rule-based verdict — it never invents model output. The trace records the provider and model used for every run.
 
 ## With GitHub
 
