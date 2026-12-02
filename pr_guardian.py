@@ -65,10 +65,21 @@ class Guardian:
         except Exception as e:
             if "-> 404" in str(e):
                 return False
-            if not self._remote_stop_warned:
-                self._remote_stop_warned = True
-                self.log("kill", "remote_stop_check_failed", {"error": str(e)[:200]})
-            return False
+            # The run's token may be scoped to the target repo only and
+            # unable to read the control repo. The control repo is
+            # public, so retry once without auth before giving up.
+            try:
+                base = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+                req = urllib.request.Request(
+                    f"{base}/repos/{self.control_repo}/contents/control/STOP",
+                    headers={"Accept": "application/vnd.github+json", "User-Agent": "pr-guardian"})
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    data = json.loads(r.read().decode() or "{}")
+            except Exception:
+                if not self._remote_stop_warned:
+                    self._remote_stop_warned = True
+                    self.log("kill", "remote_stop_check_failed", {"error": str(e)[:200]})
+                return False
         try:
             raw = base64.b64decode(data.get("content", "")).decode().strip()
             ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
