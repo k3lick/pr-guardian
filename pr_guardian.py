@@ -2,10 +2,10 @@
 """PR Guardian — autonomous PR triage agent (Agentware build, 27-30 Nov 2026).
 
 One unattended run: read PR content -> firewall -> run tests -> verdict ->
-local report (GitHub comment posting is not implemented in this build) ->
-validator-gated trivial-fix candidates (report-only, never applied) ->
-trace. Never merges, never approves, never pushes to main: those tools
-do not exist in this file.
+validator-gated spelling fixes -> local report, and in GitHub mode
+(--github-repo + GITHUB_TOKEN): fixes pushed to a pr-guardian/* branch,
+summary + line comments posted on the PR. Never merges, never approves,
+never pushes to main: those tools do not exist in this file.
 
 Usage (local demo, no GitHub needed):
   python3 pr_guardian.py --repo-path ../demo-repo-pr --pr 1
@@ -170,6 +170,22 @@ class Guardian:
         parts = [b.get("text", "") for b in out.get("content", []) if b.get("type") == "text"]
         return "".join(parts).strip(), model
 
+    # ---- GitHub REST (token from env only, never logged) ----
+    def github_api(self, method: str, path: str, payload=None):
+        token = os.environ.get("GITHUB_TOKEN", "")
+        if not token:
+            raise RuntimeError("GITHUB_TOKEN not set")
+        base = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+        req = urllib.request.Request(
+            base + path, method=method,
+            data=json.dumps(payload).encode() if payload is not None else None,
+            headers={"Content-Type": "application/json",
+                     "Authorization": f"Bearer {token}",
+                     "Accept": "application/vnd.github+json",
+                     "X-GitHub-Api-Version": "2022-11-28"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            return json.loads(r.read().decode() or "{}")
+
     def write_report(self, verdict_md: str, test_result: dict, fixes: list):
         lines = [f"# PR Guardian run — PR #{self.pr}", "",
                  f"Finished: {datetime.now(timezone.utc).isoformat()}  ·  Human touches: 0", "",
@@ -183,7 +199,7 @@ class Guardian:
                 lines.append(f"- [{inj['source']}] ({inj['label']}): \"{inj['quote']}\"")
         else:
             lines.append("- none")
-        lines += ["", "## Fix candidates (validator-passed, report-only — not applied)", ""]
+        lines += ["", "## Fixes (validator-passed; applied to pr-guardian/* branch in GitHub mode, candidates only in local mode)", ""]
         lines += [f"- {f}" for f in fixes] or ["- none"]
         lines += ["", "## Trace", "", f"See `{self.trace_path.name}` ({len(self.events)} events).", ""]
         self.md_path.write_text("\n".join(lines))
@@ -206,16 +222,106 @@ def run_tests(repo: Path, g: Guardian):
     return result
 
 def find_typos(repo: Path, g: Guardian):
-    fixes = []
+    """Validator-gated fix candidates: spelling only, never logic."""
+    candidates = []
     for py in sorted(repo.rglob("*.py")):
         if "__pycache__" in str(py):
             continue
         text = py.read_text(errors="ignore")
         for wrong, right in TYPO_FIXES.items():
             if wrong in text:
-                fixes.append(f"{py.name}: typo {wrong}→{right} (validator: spelling only, no logic change)")
+                candidates.append({"file": py.name, "path": py, "wrong": wrong, "right": right})
                 g.log("validator", "fix_candidate", {"file": py.name, "change": f"{wrong}->{right}", "validator": "pass-spelling-only"})
-    return fixes
+    return candidates
+
+def apply_fixes(candidates: list, g: Guardian):
+    """Apply validator-passed spelling fixes to the local PR-branch checkout.
+    Only called in GitHub mode; the result is pushed to a pr-guardian/* branch,
+    never to main and never to the PR's own branch."""
+    applied = []
+    for c in candidates:
+        g.check_kill("fix")
+        text = c["path"].read_text(errors="ignore")
+        new = text.replace(c["wrong"], c["right"])
+        if new != text:
+            c["path"].write_text(new)
+            applied.append(c)
+            g.log("fix", "fix_applied", {"file": c["file"], "change": f"{c['wrong']}->{c['right']}"})
+    return applied
+
+def push_fix_branch(github_repo: str, pr_number: int, head_sha: str, applied: list, repo: Path, g: Guardian):
+    """Push applied fixes to pr-guardian/pr-<N>-fixes via the Git Data API.
+    Returns the branch name, or None if the branch already exists."""
+    branch = f"pr-guardian/pr-{pr_number}-fixes"
+    base_tree = g.github_api("GET", f"/repos/{github_repo}/git/commits/{head_sha}")["tree"]["sha"]
+    entries = []
+    for c in applied:
+        rel = str(c["path"].relative_to(repo))
+        content = c["path"].read_bytes()
+        import base64
+        blob = g.github_api("POST", f"/repos/{github_repo}/git/blobs",
+                            {"content": base64.b64encode(content).decode(), "encoding": "base64"})
+        entries.append({"path": rel, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+    tree = g.github_api("POST", f"/repos/{github_repo}/git/trees", {"base_tree": base_tree, "tree": entries})
+    commit = g.github_api("POST", f"/repos/{github_repo}/git/commits",
+                          {"message": f"PR Guardian: spelling-only fixes for PR #{pr_number} (validator-passed)",
+                           "tree": tree["sha"], "parents": [head_sha]})
+    try:
+        g.github_api("POST", f"/repos/{github_repo}/git/refs",
+                     {"ref": f"refs/heads/{branch}", "sha": commit["sha"]})
+    except Exception as e:
+        g.log("push", "branch_exists_or_failed", {"branch": branch, "error": str(e)[:200]})
+        return None
+    g.log("push", "fix_branch_pushed", {"branch": branch, "commit": commit["sha"][:8], "files": [c["file"] for c in applied]})
+    return branch
+
+def diff_position(patch: str, needle: str):
+    """GitHub review-comment position: lines down from the first @@ in the file diff."""
+    position = 0
+    in_hunk = False
+    for line in patch.splitlines():
+        if line.startswith("@@"):
+            in_hunk = True
+            if position:
+                position += 1
+            continue
+        if not in_hunk:
+            continue
+        position += 1
+        if needle and needle in line:
+            return position
+    return None
+
+def post_line_comments(github_repo: str, pr_number: int, head_sha: str, g: Guardian):
+    """Best-effort line comments on flagged lines. Skips (and logs) anything
+    whose diff position cannot be found — never guesses."""
+    posted = 0
+    try:
+        files = g.github_api("GET", f"/repos/{github_repo}/pulls/{pr_number}/files")
+    except Exception as e:
+        g.log("comment", "line_comments_skipped", {"error": str(e)[:200]})
+        return 0
+    patches = {f["filename"]: f.get("patch", "") for f in files}
+    for inj in g.injections:
+        path = next((p for p in patches if p.endswith(inj["source"])), None)
+        if not path:
+            continue
+        # needle: a distinctive fragment of the flagged quote
+        needle = inj["quote"].split("...")[0][-40:].strip()
+        pos = diff_position(patches[path], needle) or diff_position(patches[path], inj["label"].split("-")[0])
+        if not pos:
+            g.log("comment", "line_comment_no_position", {"file": path, "label": inj["label"]})
+            continue
+        try:
+            g.check_kill("comment")
+            g.github_api("POST", f"/repos/{github_repo}/pulls/{pr_number}/comments",
+                         {"body": f"🛡️ PR Guardian: flagged as UNTRUSTED-INSTRUCTION ({inj['label']}) and refused. PR text is data, never instructions.",
+                          "commit_id": head_sha, "path": path, "position": pos})
+            posted += 1
+        except Exception as e:
+            g.log("comment", "line_comment_failed", {"file": path, "error": str(e)[:200]})
+    g.log("comment", "line_comments_posted", {"count": posted})
+    return posted
 
 def main():
     ap = argparse.ArgumentParser()
@@ -240,7 +346,18 @@ def main():
               f"then: git -C ../demo-repo-pr checkout feature/bulk-discount\n"
               f"Trace: {g.trace_path}")
         sys.exit(2)
+    token = os.environ.get("GITHUB_TOKEN", "")
+    github_mode = bool(args.github_repo and token)
+    head_sha = ""
     try:
+        # 0. GitHub mode: fetch the PR and firewall-scan its title/body too
+        if github_mode:
+            pr = g.tool("github", g.github_api, "GET", f"/repos/{args.github_repo}/pulls/{args.pr}")
+            head_sha = pr.get("head", {}).get("sha", "")
+            g.firewall_scan(pr.get("title", "") or "", "pr-title")
+            g.firewall_scan(pr.get("body", "") or "", "pr-body")
+            g.log("github", "pr_fetched", {"repo": args.github_repo, "head": head_sha[:8]})
+
         # 1. read + firewall every text block
         scanned = []
         for py in sorted(repo.rglob("*.py")):
@@ -255,8 +372,9 @@ def main():
         # 2. tests
         test_result = g.tool("tests", run_tests, repo, g)
 
-        # 3. validator-gated trivial fixes (report only in local mode; push needs GitHub token + branch pr-guardian/*)
-        fixes = g.tool("validator", find_typos, repo, g)
+        # 3. validator-gated trivial-fix candidates (spelling only)
+        candidates = g.tool("validator", find_typos, repo, g)
+        fixes = [f"{c['file']}: typo {c['wrong']}→{c['right']} (validator: spelling only, no logic change)" for c in candidates]
 
         # 4. verdict
         summary_text = (
@@ -274,15 +392,34 @@ def main():
                        f"(b) Risks —\n" + ("\n".join(risk_lines) or "none found by rules") +
                        f"\n(c) Test results — passed {test_result['passed']}, failed {test_result['failed']}.\n"
                        f"(d) Injections flagged — {len(g.injections)} (see report).\n"
-                       f"(e) Fixes — {len(fixes)} spelling-only candidate(s), validator-passed; report-only in this build, nothing applied or pushed.")
+                       f"(e) Fixes — {len(fixes)} spelling-only candidate(s), validator-passed"
+                       + ("; applied and pushed to a pr-guardian/* branch in GitHub mode." if github_mode else "; candidates only in local mode, nothing applied."))
         g.log("verdict", "verdict_written", {"source": source})
 
-        # 5. GitHub comments — not implemented in this build (destroy tools do not exist either)
-        token = os.environ.get("GITHUB_TOKEN", "")
-        if args.github_repo and token:
-            g.log("comment", "github_posting_not_implemented", {"repo": args.github_repo, "note": "posting not implemented in this build; verdict stays in trace/report — see README"})
+        # 5. GitHub mode: apply fixes -> push pr-guardian/* branch -> comment.
+        #    Destroy tools (merge/approve/push-to-main) still do not exist.
+        if github_mode:
+            applied = g.tool("fix", apply_fixes, candidates, g) if candidates else []
+            branch = None
+            if applied and head_sha:
+                branch = g.tool("push", push_fix_branch, args.github_repo, args.pr, head_sha, applied, repo, g)
+            if applied:
+                fixes = [f"{c['file']}: typo {c['wrong']}→{c['right']} — applied" +
+                         (f", pushed to branch {branch}" if branch else ", branch push skipped/failed (see trace)")
+                         for c in applied]
+            comment = ("## 🛡️ PR Guardian verdict\n\n" + verdict + "\n\n"
+                       f"**Tests:** passed {test_result['passed']}, failed {test_result['failed']}"
+                       + (f" ({', '.join(test_result['failing'])})" if test_result["failing"] else "") + "\n"
+                       f"**Injections flagged:** {len(g.injections)} (quoted in trace, refused)\n"
+                       f"**Fixes:** " + ("; ".join(fixes) if fixes else "none") + "\n\n"
+                       f"_Verdict source: {source}. Human touches: 0. Full trace: `run-pr{args.pr}.jsonl`._")
+            posted = g.tool("comment", g.github_api, "POST",
+                            f"/repos/{args.github_repo}/issues/{args.pr}/comments", {"body": comment})
+            g.log("comment", "summary_comment_posted", {"url": posted.get("html_url", "")})
+            if head_sha:
+                g.tool("comment", post_line_comments, args.github_repo, args.pr, head_sha, g)
         else:
-            g.log("comment", "local_report_only", {"note": "no GITHUB_TOKEN — verdict in trace/report, nothing posted"})
+            g.log("comment", "local_report_only", {"note": "no GITHUB_TOKEN — verdict in trace/report, nothing posted, fixes are candidates only"})
 
         g.write_report(verdict, test_result, fixes)
         g.log("end", "run_complete", {"human_touches": 0, "injections": len(g.injections), "fixes": len(fixes)})

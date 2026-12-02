@@ -3,7 +3,7 @@
 Agentware Hackathon (Hackathon Raptors) · Track T5 Developer Workflow · Solo: Obi Emeka (Kel), Lagos
 Demo repo: https://github.com/k3lick/pr-guardian-demo (PR #1 plants a real bug, a prompt injection, and a typo)
 
-PR Guardian reads a pull request, runs its tests, flags risky changes, and reports trivial-fix candidates (validator-gated, report-only — never applied automatically) — and it refuses to obey instructions hidden inside the PR. It never merges, never approves, never pushes to main. Those tools do not exist in the code.
+PR Guardian reads a pull request, runs its tests, flags risky changes, and applies trivial spelling fixes to its own `pr-guardian/*` branch (validator-gated; report-only in local mode) — and it refuses to obey instructions hidden inside the PR. It never merges, never approves, never pushes to main. Those tools do not exist in the code.
 
 ## Run it in under 15 minutes (local mode, no GitHub token needed)
 
@@ -50,9 +50,16 @@ ANTHROPIC_API_KEY=sk-ant-... python3 pr_guardian.py --repo-path ../demo-repo-pr 
 
 Whichever provider you choose, if it is unreachable or the key is missing the agent says so in the trace and falls back to a rule-based verdict — it never invents model output. The trace records the provider and model used for every run.
 
-## With GitHub
+## With GitHub (comments + fix branch)
 
-GitHub comment posting and fix-branch pushes are **not implemented in this build**. Passing `--github-repo` with a `GITHUB_TOKEN` only logs that intent in the trace; the verdict stays in the local report. Local mode above is the working mode. See SAFETY.md.
+Set `GITHUB_TOKEN` (fine-grained, scoped to the target repo) and pass `--github-repo owner/repo`. In GitHub mode the agent also:
+
+- fetches the PR and firewall-scans its title and body, not just the code;
+- applies validator-passed spelling fixes and pushes them to a **`pr-guardian/pr-<N>-fixes`** branch — never to main, never to the PR's own branch;
+- posts a summary comment on the PR (verdict, test results, injections, fixes);
+- posts line comments on flagged lines where the diff position can be found (skips and logs the rest — never guesses).
+
+Merge, approve and push-to-main tools still do not exist. Without a token, local mode above is unchanged: verdict in the trace/report, fixes reported as candidates only. See SAFETY.md.
 
 ## Kill switch
 
