@@ -95,6 +95,15 @@ unset GITHUB_TOKEN
 python3 pr_guardian.py --stop    # writes traces/STOP; agent halts before its next tool call
 ```
 
+## Remote control (SentinAI console)
+
+PR Guardian is registered as an agent in [SentinAI Guardian](https://k3lick.github.io/sentinai-guardian/), which reads this repo's committed traces as the agent's audit history. From the console, the repo owner can also:
+
+- **Stop a run** — the console writes `control/STOP` (an ISO timestamp) into this repo via a small Cloudflare Worker. In GitHub mode the agent polls that file before every tool call and halts if the timestamp is newer than the run's start (a stale STOP never kills a new run). The halt is recorded in the trace as `remote STOP in k3lick/pr-guardian (SentinAI console)`. Set `PR_GUARDIAN_CONTROL_REPO` to poll a different repo.
+- **Trigger a run** — the console dispatches the `Run PR Guardian (demo)` GitHub Actions workflow, which runs the agent in local mode against the demo PR and commits the fresh traces back here. No secrets involved; the verdict is rule-based and says so.
+
+The Worker only accepts calls from the repo owner's own signed-in GitHub session and holds its GitHub token as a server-side secret — the console itself never sees a write-capable token.
+
 ## Files
 
 - `pr_guardian.py` — agent loop, firewall, validator, trace writer, kill switch

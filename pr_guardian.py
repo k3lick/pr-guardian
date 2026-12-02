@@ -13,7 +13,7 @@ Usage (GitHub):
   GITHUB_TOKEN=... python3 pr_guardian.py --github-repo k3lick/pr-guardian-demo --pr 1
 Kill switch: create a STOP file in the run dir (or: python3 pr_guardian.py --stop)
 """
-import argparse, json, os, re, subprocess, sys, time, urllib.request, urllib.error
+import argparse, base64, json, os, re, subprocess, sys, time, urllib.request, urllib.error
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -50,10 +50,38 @@ class Guardian:
         self.events = []
         self.injections = []
         self.stop_file = run_dir / "STOP"
+        # Remote kill switch (SentinAI console): in GitHub mode the agent
+        # also polls control/STOP in the control repo before each tool
+        # call. The file holds an ISO timestamp; only a STOP written
+        # after this run started halts it, so a stale file cannot kill
+        # every future run.
+        self.control_repo = os.environ.get("PR_GUARDIAN_CONTROL_REPO", "k3lick/pr-guardian")
+        self.remote_stop_enabled = False
+        self._remote_stop_warned = False
+
+    def remote_stop_active(self) -> bool:
+        try:
+            data = self.github_api("GET", f"/repos/{self.control_repo}/contents/control/STOP")
+        except Exception as e:
+            if "-> 404" in str(e):
+                return False
+            if not self._remote_stop_warned:
+                self._remote_stop_warned = True
+                self.log("kill", "remote_stop_check_failed", {"error": str(e)[:200]})
+            return False
+        try:
+            raw = base64.b64decode(data.get("content", "")).decode().strip()
+            ts = datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+            return ts > self.start
+        except Exception:
+            return False
 
     def check_kill(self, step: str):
         if self.stop_file.exists():
             self.log(step, "killed", {"reason": "STOP file present"})
+            raise KillSwitch(step)
+        if self.remote_stop_enabled and self.remote_stop_active():
+            self.log(step, "killed", {"reason": f"remote STOP in {self.control_repo} (SentinAI console)"})
             raise KillSwitch(step)
         if time.time() - self.start > MAX_RUN_SECONDS:
             self.log(step, "killed", {"reason": "max run time exceeded"})
@@ -352,6 +380,8 @@ def main():
         sys.exit(2)
     token = os.environ.get("GITHUB_TOKEN", "")
     github_mode = bool(args.github_repo and token)
+    if github_mode:
+        g.remote_stop_enabled = True
     head_sha = ""
     try:
         # 0. GitHub mode: fetch the PR and firewall-scan its title/body too

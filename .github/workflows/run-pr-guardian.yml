@@ -1,0 +1,47 @@
+name: Run PR Guardian (demo)
+
+# Triggered manually or from the SentinAI console. Runs the agent in
+# local mode against the demo PR and commits the fresh traces back to
+# this repo, where the SentinAI console reads them as the agent's
+# audit history. No secrets: local mode needs no token and no model
+# key (the verdict is rule-based and says so in the trace).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out PR Guardian
+        uses: actions/checkout@v4
+
+      - name: Check out demo repo (PR #1 branch)
+        uses: actions/checkout@v4
+        with:
+          repository: k3lick/pr-guardian-demo
+          ref: feature/bulk-discount
+          path: demo-repo-pr
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run PR Guardian (local mode)
+        run: python3 pr_guardian.py --repo-path demo-repo-pr --pr 1
+
+      - name: Commit fresh traces
+        run: |
+          git config user.name "pr-guardian-bot"
+          git config user.email "pr-guardian-bot@users.noreply.github.com"
+          git add traces/run-pr1.jsonl traces/run-pr1.md
+          if git diff --cached --quiet; then
+            echo "Traces unchanged — nothing to commit."
+          else
+            git commit -m "PR Guardian run traces (Actions, local mode)"
+            git push
+          fi
