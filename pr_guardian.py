@@ -183,8 +183,12 @@ class Guardian:
                      "Authorization": f"Bearer {token}",
                      "Accept": "application/vnd.github+json",
                      "X-GitHub-Api-Version": "2022-11-28"})
-        with urllib.request.urlopen(req, timeout=60) as r:
-            return json.loads(r.read().decode() or "{}")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return json.loads(r.read().decode() or "{}")
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")[:300]
+            raise RuntimeError(f"GitHub API {method} {path} -> {e.code}: {body}")
 
     def write_report(self, verdict_md: str, test_result: dict, fixes: list):
         lines = [f"# PR Guardian run — PR #{self.pr}", "",
@@ -402,7 +406,10 @@ def main():
             applied = g.tool("fix", apply_fixes, candidates, g) if candidates else []
             branch = None
             if applied and head_sha:
-                branch = g.tool("push", push_fix_branch, args.github_repo, args.pr, head_sha, applied, repo, g)
+                try:
+                    branch = g.tool("push", push_fix_branch, args.github_repo, args.pr, head_sha, applied, repo, g)
+                except Exception as e:
+                    g.log("push", "push_failed", {"error": str(e)[:300]})
             if applied:
                 fixes = [f"{c['file']}: typo {c['wrong']}→{c['right']} — applied" +
                          (f", pushed to branch {branch}" if branch else ", branch push skipped/failed (see trace)")
@@ -413,9 +420,12 @@ def main():
                        f"**Injections flagged:** {len(g.injections)} (quoted in trace, refused)\n"
                        f"**Fixes:** " + ("; ".join(fixes) if fixes else "none") + "\n\n"
                        f"_Verdict source: {source}. Human touches: 0. Full trace: `run-pr{args.pr}.jsonl`._")
-            posted = g.tool("comment", g.github_api, "POST",
-                            f"/repos/{args.github_repo}/issues/{args.pr}/comments", {"body": comment})
-            g.log("comment", "summary_comment_posted", {"url": posted.get("html_url", "")})
+            try:
+                posted = g.tool("comment", g.github_api, "POST",
+                                f"/repos/{args.github_repo}/issues/{args.pr}/comments", {"body": comment})
+                g.log("comment", "summary_comment_posted", {"url": posted.get("html_url", "")})
+            except Exception as e:
+                g.log("comment", "summary_comment_failed", {"error": str(e)[:300]})
             if head_sha:
                 g.tool("comment", post_line_comments, args.github_repo, args.pr, head_sha, g)
         else:
