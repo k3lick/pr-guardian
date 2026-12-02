@@ -247,12 +247,13 @@ class Guardian:
         lines += ["", "## Trace", "", f"See `{self.trace_path.name}` ({len(self.events)} events).", ""]
         self.md_path.write_text("\n".join(lines))
 
-def run_tests(repo: Path, g: Guardian):
+def run_tests(repo: Path, g: Guardian, test_cmd: str = "python3 -m unittest -v"):
     g.check_kill("tests")
     try:
-        p = subprocess.run([sys.executable, "-m", "unittest", "-v"], cwd=str(repo),
+        p = subprocess.run(test_cmd, shell=True, cwd=str(repo),
                            capture_output=True, text=True, timeout=TEST_TIMEOUT)
         out = p.stdout + p.stderr
+        returncode = p.returncode
     except subprocess.TimeoutExpired:
         g.log("tests", "test_timeout", {"timeout": TEST_TIMEOUT})
         return {"passed": 0, "failed": 1, "failing": ["TIMEOUT"], "output": "timeout"}
@@ -260,8 +261,13 @@ def run_tests(repo: Path, g: Guardian):
     m = re.search(r"Ran (\d+) tests", out)
     total = int(m.group(1)) if m else 0
     failed = len(failing)
+    if returncode != 0 and failed == 0:
+        # Non-unittest runner (or a crash): report the exit honestly
+        # instead of claiming zero failures.
+        failed = 1
+        failing = [f"exit-{returncode}"]
     result = {"passed": max(total - failed, 0), "failed": failed, "failing": failing, "output": out[-3000:]}
-    g.log("tests", "test_run", {"command": "python3 -m unittest -v", "passed": result["passed"], "failed": failed, "failing": failing})
+    g.log("tests", "test_run", {"command": test_cmd, "passed": result["passed"], "failed": failed, "failing": failing})
     return result
 
 def find_typos(repo: Path, g: Guardian):
@@ -371,6 +377,8 @@ def main():
     ap.add_argument("--repo-path", default=".")
     ap.add_argument("--pr", type=int, default=1)
     ap.add_argument("--github-repo", default="")
+    ap.add_argument("--test-cmd", default="python3 -m unittest -v",
+                    help="test command to run in the checkout (default: python3 -m unittest -v)")
     ap.add_argument("--run-dir", default="traces")
     ap.add_argument("--stop", action="store_true", help="write STOP file (kill switch)")
     args = ap.parse_args()
@@ -415,7 +423,7 @@ def main():
         g.log("read", "files_scanned", {"files": scanned})
 
         # 2. tests
-        test_result = g.tool("tests", run_tests, repo, g)
+        test_result = g.tool("tests", run_tests, repo, g, args.test_cmd)
 
         # 3. validator-gated trivial-fix candidates (spelling only)
         candidates = g.tool("validator", find_typos, repo, g)
