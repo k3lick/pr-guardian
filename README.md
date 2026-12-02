@@ -61,6 +61,34 @@ Set `GITHUB_TOKEN` (fine-grained, scoped to the target repo) and pass `--github-
 
 Merge, approve and push-to-main tools still do not exist. Without a token, local mode above is unchanged: verdict in the trace/report, fixes reported as candidates only. See SAFETY.md.
 
+### Create the token (exact permissions)
+
+GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens → Generate new token:
+
+- **Repository access:** "Only select repositories" → the one repo you will run against.
+- **Repository permissions:** **Contents: Read and write**, **Pull requests: Read and write**, **Issues: Read and write**.
+
+All three matter: without Contents write, GitHub rejects the fix-branch push with `403 Forbidden` (the agent logs GitHub's exact message in the trace as `push_failed` and still writes its report). Copy the token once — GitHub shows it only at creation.
+
+## Run it on your own PR
+
+```bash
+# 1. Clone your repo and check out the PR's branch
+git clone https://github.com/<you>/<your-repo>
+git -C <your-repo> checkout <pr-branch>
+
+# 2. Local mode first — report only, posts nothing
+python3 pr_guardian.py --repo-path ../<your-repo> --pr <N> --test-cmd "<your test command>"
+cat traces/run-pr<N>.md
+
+# 3. GitHub mode — posts the verdict comment and pushes the fix branch
+export GITHUB_TOKEN=<your fine-grained token>
+python3 pr_guardian.py --repo-path ../<your-repo> --pr <N> --github-repo <you>/<your-repo> --test-cmd "<your test command>"
+unset GITHUB_TOKEN
+```
+
+`--test-cmd` defaults to `python3 -m unittest -v`; pass your own for other stacks (e.g. `npm test`, `go test ./...`). Note the agent actually **runs** that command in the checkout — only point it at code you trust. The token is read from the environment only and is never written to the trace, report or logs.
+
 ## Kill switch
 
 ```bash
