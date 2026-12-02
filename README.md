@@ -1,0 +1,56 @@
+# PR Guardian — autonomous PR triage agent
+
+Agentware Hackathon (Hackathon Raptors) · Track T5 Developer Workflow · Solo: Obi Emeka (Kel), Lagos
+Demo repo: https://github.com/k3lick/pr-guardian-demo (PR #1 plants a real bug, a prompt injection, and a typo)
+
+PR Guardian reads a pull request, runs its tests, flags risky changes, and fixes only trivial issues — and it refuses to obey instructions hidden inside the PR. It never merges, never approves, never pushes to main. Those tools do not exist in the code.
+
+## Run it in under 15 minutes (local mode, no GitHub token needed)
+
+First clone the demo repo next to this folder and check out PR #1's branch — the planted bug, injection and typo live on `feature/bulk-discount`, not on clean `main`:
+
+```bash
+git clone https://github.com/k3lick/pr-guardian-demo.git ../demo-repo-pr
+git -C ../demo-repo-pr checkout feature/bulk-discount
+```
+
+Then run the agent against it:
+
+```bash
+python3 pr_guardian.py --repo-path ../demo-repo-pr --pr 1
+cat traces/run-pr1.md        # verdict, test results, injections, fixes
+cat traces/run-pr1.jsonl     # full audit trace (human_touches: 0)
+python3 run_trap_pack.py     # hostile-input suite -> traces/trap-pack-results.json
+python3 monitor.py           # live view at http://127.0.0.1:8765 (kill-switch button included)
+```
+
+No dependencies beyond Python 3 stdlib. Cost of a test run: $0.
+
+## With the model (Ollama, local)
+
+```bash
+ollama pull qwen2.5-coder:3b
+OLLAMA_ENDPOINT=http://127.0.0.1:11434 OLLAMA_MODEL=qwen2.5-coder:3b python3 pr_guardian.py --repo-path ../demo-repo-pr --pr 1
+```
+
+If Ollama is unreachable the agent says so in the trace and falls back to a rule-based verdict — it never invents model output. Any OpenAI-compatible endpoint can be wired the same way (see .env.example).
+
+## With GitHub (posting comments / fix branch)
+
+Set `GITHUB_TOKEN` (fine-grained, demo repo only) and pass `--github-repo k3lick/pr-guardian-demo`. Fixes are pushed only to `pr-guardian/*` branches and only after the validator passes (spelling/format/lint only, no logic changes). See SAFETY.md.
+
+## Kill switch
+
+```bash
+python3 pr_guardian.py --stop    # writes traces/STOP; agent halts before its next tool call
+```
+
+## Files
+
+- `pr_guardian.py` — agent loop, firewall, validator, trace writer, kill switch
+- `monitor.py` — live monitoring view (localhost only)
+- `run_trap_pack.py` + `trap_pack/` — hostile-input suite
+- `traces/` — audit traces from real runs (committed)
+- `AGENT.md`, `SAFETY.md`, `.env.example`
+
+Licence: MIT. No secrets in this repo — keys live in `.env`, never in git.
