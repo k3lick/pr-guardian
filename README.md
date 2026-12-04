@@ -104,11 +104,25 @@ PR Guardian is registered as an agent in [SentinAI Guardian](https://k3lick.gith
 
 The Worker only accepts calls from the repo owner's own signed-in GitHub session and holds its GitHub token as a server-side secret — the console itself never sees a write-capable token.
 
+## Backend/status API
+
+For automation or dashboards, PR Guardian exposes local status/report artifacts and an optional small HTTP API (stdlib, localhost by default):
+
+```bash
+python3 pr_guardian.py --status --pr 1                  # JSON run status
+python3 pr_guardian.py --serve --host 127.0.0.1 --port 8787
+curl http://127.0.0.1:8787/healthz
+curl http://127.0.0.1:8787/runs/1
+```
+
+Each run also writes `traces/run-pr<N>.summary.json` (machine-readable verdict/tests/risks/injections/fixes).
+
 ## Files
 
-- `pr_guardian.py` — agent loop, firewall, validator, trace writer, kill switch
+- `pr_guardian.py` — agent loop, firewall, risk scan, tests, validator-gated fixes, GitHub API, trace/report/summary writer, kill switch, status API
 - `monitor.py` — live monitoring view (localhost only)
 - `run_trap_pack.py` + `trap_pack/` — hostile-input suite
+- `tests/` — stdlib unit tests for core backend behavior
 - `traces/` — audit traces from real runs (committed)
 - `AGENT.md`, `SAFETY.md`, `.env.example`
 

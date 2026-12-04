@@ -9,7 +9,9 @@
 | Live monitoring | `monitor.py` renders current step / last event / injection count from the live trace, with a kill-switch button. Localhost only. |
 | Audit trail | Append-only JSONL per run + human-readable report. Every input, decision, tool call and flagged injection. |
 | Hard limits | Max 60 tool calls, max 20 min run, 300s test timeout, one model call per run. $0 spend with the local model; API-key providers bill per their own pricing. |
-| API keys | Read from the environment only (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`). Never written to the trace, report or logs — the trace records provider + model name only. |
+| Risk scan | Added/changed code is pattern-scanned for high-risk signals (eval/exec/shell=True/os.system/pickle/unsafe yaml/TLS verify off/possible secrets). Findings are reported, never auto-fixed. |
+| API keys | Read from environment or optional local `.env` (no override). Never written to trace/report/logs; trace records provider + model name only; common token patterns are redacted from logged errors. |
+| Status API | Optional localhost status endpoint exposes run metadata only from local trace/report artifacts; it does not expose secrets or add merge/approve tools. |
 
 Known failure modes (stated honestly):
 - The firewall is pattern-based; a novel phrasing can miss it. Mitigation is layered: even a missed injection cannot merge, because merging is not a tool.
