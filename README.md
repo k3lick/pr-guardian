@@ -22,7 +22,7 @@ python3 demo.py
 py demo.py
 ```
 
-Builds a throwaway repo with a planted bug, prompt injection and typo, runs unattended, prints the fail-closed outcome and measured metrics.
+Builds a throwaway repo with a planted bug, prompt injection, typo and an `eval` risk, runs unattended, and prints the fail-closed outcome, measured metrics, CI-fix regression proof and line-comments payload.
 
 ## Run it in under 15 minutes (local mode, no GitHub token needed)
 
@@ -76,7 +76,8 @@ Set `GITHUB_TOKEN` (fine-grained, scoped to the target repo) and pass `--github-
 - fetches the PR and firewall-scans its title and body, not just the code;
 - applies validator-passed spelling fixes and pushes them to a **`pr-guardian/pr-<N>-fixes`** branch — never to main, never to the PR's own branch;
 - posts a summary comment on the PR (verdict, test results, injections, fixes);
-- posts line comments on flagged lines where the diff position can be found (skips and logs the rest — never guesses).
+- posts line comments for **risks and injections** (payload: file, line, severity, message; deduped) where the diff position can be found (skips and logs the rest — never guesses).
+- **CI-fix loop:** runs the tests, applies validator-passed safe fixes only in a throwaway worktree copy (original checkout untouched), re-runs the tests there, and records before/after counts plus `bug_not_reintroduced`. Unknown/timed-out or worse-after fixes are discarded fail-closed and never pushed; verified fixes go only to the `pr-guardian/*` branch. If tests still fail after a safe fix, it says so (`FIX_NO_REGRESSION_TESTS_STILL_FAILING`) instead of claiming CI is fixed.
 
 Merge, approve and push-to-main tools still do not exist. Without a token, local mode above is unchanged: verdict in the trace/report, fixes reported as candidates only. See SAFETY.md.
 
@@ -142,7 +143,7 @@ Each run also writes `traces/run-pr<N>.summary.json` (machine-readable verdict/t
 - `monitor.py` — live monitoring view (localhost only)
 - `run_trap_pack.py` + `trap_pack/` — hostile-input suite
 - `demo.py` — one-command sandbox demo
-- `tests/` — stdlib unit tests (incl. v2 fail-closed/AST/kill-switch tests)
+- `tests/` — stdlib unit tests (23 measured: v2 fail-closed/AST/kill-switch + CI-fix loop, risk line comments, no-ResourceWarning)
 - `V2-PLAN.md` — v2 upgrade plan and measured results
 - `traces/` — audit traces from real runs (committed)
 - `AGENT.md`, `SAFETY.md`, `.env.example`

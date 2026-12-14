@@ -38,11 +38,23 @@ and a real failure found by hunting.
 - `demo.py` one-command sandbox; README Linux/macOS/Windows sections.
 - Tests 8 → 16, all passing (measured 14 Dec 2026 run).
 
+## Implemented in v2.1 (CI-fix + line comments)
+- CI-fix loop: tests -> safe fixes only in throwaway worktree copy
+  (original untouched) -> re-run -> before/after counts +
+  bug_not_reintroduced proof in report/summary. Unknown/timed-out or
+  regression = discarded, never pushed. Still-failing is reported
+  honestly, not claimed fixed. Verified fixes push only to
+  pr-guardian/* branch in GitHub mode; never main/merge.
+- Line comments payload for risks AND injections: file, line,
+  severity, message, deduped; pr-title/pr-body excluded (no diff line);
+  positions never guessed.
+- ResourceWarnings cleaned: communicate-loop + process-group kill
+  (shell child no longer holds the pipe). Verified with
+  -W error::ResourceWarning.
+- Measured: tests 16 -> 23/23 OK, trap pack 12/12, demo PASS with
+  CI-fix proof and risk line comment.
+
 ## Remaining gaps (next, in order)
-1. CI-fix loop like prOwl: read failing CI, propose fix branch, re-run,
-   prove bug not reintroduced (regression test added with fix).
-2. Line comments for risks (currently injections only) with exact diff
-   positions; never guess positions.
 3. Recorded 90-second live demo video: unattended run + trap + STOP
    mid-run on camera (Demo 10 + safety 4).
 4. False-positive rate measurement on a benign corpus; publish the

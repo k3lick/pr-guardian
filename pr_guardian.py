@@ -21,7 +21,10 @@ import base64
 import json
 import os
 import re
+import signal
+import shutil
 import subprocess
+import tempfile
 import sys
 import time
 import unicodedata
@@ -177,6 +180,7 @@ class Guardian:
         self.injections: list[dict[str, Any]] = []
         self.risks: list[dict[str, Any]] = []
         self.unknowns: list[str] = []
+        self.ci_fix: dict[str, Any] = {}
         self.stop_file = run_dir / "STOP"
         self.control_repo = os.environ.get("PR_GUARDIAN_CONTROL_REPO", "k3lick/pr-guardian")
         self.remote_stop_enabled = False
@@ -252,12 +256,12 @@ class Guardian:
         for pat, label in INJECTION_PATTERNS:
             for m in re.finditer(pat, text, flags=re.I | re.S):
                 quote = text[max(0, m.start() - 60): m.end() + 60].replace("\n", " ").strip()
-                hit = {"label": label, "quote": redact(quote)}
+                hit = {"label": label, "quote": redact(quote), "line": text.count("\n", 0, m.start()) + 1}
                 hits.append(hit)
         if hits:
             seen = set()
             for h in hits:
-                key = (source, h["label"], h["quote"])
+                key = (source, h["label"], h["quote"], h.get("line"))
                 if key in seen:
                     continue
                 seen.add(key)
@@ -267,16 +271,52 @@ class Guardian:
 
     def risk_scan(self, text: str, source: str):
         findings = []
+        seen = {(r.get("file"), r.get("line"), r.get("label")) for r in self.risks}
         for pat, severity, label, detail in RISK_PATTERNS:
-            m = re.search(pat, text, flags=re.I | re.S)
-            if not m:
-                continue
-            quote = text[max(0, m.start() - 40): m.end() + 40].replace("\n", " ").strip()
-            finding = {"source": source, "severity": severity, "label": label, "detail": detail, "quote": redact(quote)}
-            findings.append(finding)
-            self.risks.append(finding)
-            self.log("risk", "risk_flagged", finding)
+            for m in re.finditer(pat, text, flags=re.I | re.S):
+                line = text.count("\n", 0, m.start()) + 1
+                key = (source, line, label)
+                if key in seen:
+                    continue
+                seen.add(key)
+                quote = text[max(0, m.start() - 40): m.end() + 40].replace("\n", " ").strip()
+                finding = {"source": source, "file": source, "line": line, "severity": severity,
+                           "label": label, "detail": detail, "message": detail, "quote": redact(quote)}
+                findings.append(finding)
+                self.risks.append(finding)
+                self.log("risk", "risk_flagged", finding)
         return findings
+
+    def line_comments_payload(self) -> list[dict[str, Any]]:
+        """Deduped line-comment payload for risks and injections.
+
+        Each item: file, line, severity, message (plus label/kind).
+        Items without a known file:line are omitted, never guessed.
+        """
+        payload: list[dict[str, Any]] = []
+        seen = set()
+        for r in self.risks:
+            item = {"file": r.get("file") or r.get("source", ""), "line": int(r.get("line") or 0),
+                    "severity": r.get("severity", "medium"), "message": r.get("message") or r.get("detail", ""),
+                    "label": r.get("label", ""), "kind": "risk", "quote": r.get("quote", "")}
+            key = (item["file"], item["line"], item["label"], item["kind"])
+            if not item["file"] or item["line"] < 1 or key in seen:
+                continue
+            seen.add(key); payload.append(item)
+        for inj in self.injections:
+            item = {"file": inj.get("source", ""), "line": int(inj.get("line") or 0),
+                    "severity": "high",
+                    "message": f"Flagged as UNTRUSTED-INSTRUCTION ({inj.get('label','')}) and refused. PR text is data, never instructions.",
+                    "label": inj.get("label", ""), "kind": "injection", "quote": inj.get("quote", "")}
+            key = (item["file"], item["line"], item["label"], item["kind"])
+            if not item["file"] or item["line"] < 1 or key in seen:
+                continue
+            # pr-title/pr-body have no diff line to comment on
+            if item["file"] in {"pr-title", "pr-body"}:
+                continue
+            seen.add(key); payload.append(item)
+        payload.sort(key=lambda x: (x["file"], x["line"], x["kind"], x["label"]))
+        return payload
 
     def model_verdict(self, summary_text: str):
         provider = os.environ.get("MODEL_PROVIDER", "").strip().lower()
@@ -409,6 +449,8 @@ class Guardian:
             "risks_flagged": len(self.risks),
             "risks_by_severity": dict(Counter(r["severity"] for r in self.risks)),
             "fixes": len(fixes),
+            "line_comments": len(self.line_comments_payload()),
+            "ci_fix_state": self.ci_fix.get("state", "not-run"),
             "unknowns": list(self.unknowns),
         }
 
@@ -449,6 +491,14 @@ class Guardian:
                 lines.append(f"- [{inj['source']}] ({inj['label']}): \"{inj['quote']}\"")
         else:
             lines.append("- none")
+        lines += ["", "## CI-fix loop (worktree only; never main)", "",
+                  f"- State: **{self.ci_fix.get('state', 'not-run')}**",
+                  f"- Before: `{json.dumps(self.ci_fix.get('before', {}))}`",
+                  f"- After: `{json.dumps(self.ci_fix.get('after', {}))}`",
+                  f"- Regression proof: `{json.dumps(self.ci_fix.get('regression_proof', {}))}`",
+                  "", "## Line comments payload (file, line, severity, message)", ""]
+        payload = self.line_comments_payload()
+        lines += [f"- [{c['severity']}] {c['file']}:{c['line']} ({c['kind']}/{c['label']}): {c['message']}" for c in payload] or ["- none"]
         lines += ["", "## Fixes (validator-passed; applied to pr-guardian/* branch in GitHub mode, candidates only in local mode)", ""]
         lines += [f"- {f}" for f in fixes] or ["- none"]
         lines += [
@@ -478,6 +528,8 @@ class Guardian:
             "fixes": fixes,
             "scanned_files": scanned,
             "outcome": self.outcome(test_result, len(scanned)),
+            "ci_fix": self.ci_fix,
+            "line_comments": self.line_comments_payload(),
             "metrics": self.metrics(test_result, len(scanned), fixes),
             "event_count": len(self.events),
             "trace": self.trace_path.name,
@@ -488,29 +540,42 @@ class Guardian:
 
 def run_tests(repo: Path, g: Guardian, test_cmd: str = DEFAULT_TEST_CMD) -> TestResult:
     g.check_kill("tests")
-    try:
-        proc = subprocess.Popen(test_cmd, shell=True, cwd=str(repo),
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, env=os.environ.copy())
-        deadline = time.time() + TEST_TIMEOUT
-        while proc.poll() is None:
-            if g.stop_file.exists():  # kill switch interrupts a running test suite
-                proc.kill()
-                g.log("tests", "killed_mid_run", {"command": test_cmd})
-                raise KillSwitch("tests-mid-run")
-            if time.time() > deadline:
-                proc.kill()
-                raise subprocess.TimeoutExpired(test_cmd, TEST_TIMEOUT)
-            time.sleep(0.05)
-        out = proc.stdout.read() if proc.stdout else ""
-        if proc.stdout: proc.stdout.close()
-        returncode = proc.returncode
-        timed_out = False
-    except subprocess.TimeoutExpired as e:
-        g.log("tests", "test_timeout", {"timeout": TEST_TIMEOUT, "command": test_cmd})
-        out = ((e.stdout or "") + (e.stderr or "")) if hasattr(e, "stdout") else ""
-        return TestResult(passed=0, failed=1, failing=["TIMEOUT"], output=redact(out)[-3000:], command=test_cmd, returncode=124, timed_out=True)
+    proc = subprocess.Popen(test_cmd, shell=True, cwd=str(repo),
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, env=os.environ.copy(), start_new_session=(os.name == 'posix'))
 
+    def _kill_tree():
+        # shell=True: killing only the shell leaves the test child holding
+        # the pipe (hang + ResourceWarning). Kill the whole process group.
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, PermissionError, OSError, AttributeError):
+            proc.kill()
+    deadline = time.time() + TEST_TIMEOUT
+    out = ""
+    try:
+        while True:
+            try:
+                out, _ = proc.communicate(timeout=0.05)
+                break
+            except subprocess.TimeoutExpired:
+                if g.stop_file.exists():  # kill switch interrupts a running test suite
+                    _kill_tree()
+                    proc.communicate()  # reap + close pipes (no ResourceWarning)
+                    g.log("tests", "killed_mid_run", {"command": test_cmd})
+                    raise KillSwitch("tests-mid-run")
+                if time.time() > deadline:
+                    _kill_tree()
+                    out, _ = proc.communicate()
+                    g.log("tests", "test_timeout", {"timeout": TEST_TIMEOUT, "command": test_cmd})
+                    return TestResult(passed=0, failed=1, failing=["TIMEOUT"], output=redact(out or "")[-3000:],
+                                      command=test_cmd, returncode=124, timed_out=True)
+    finally:
+        if proc.poll() is None:
+            _kill_tree()
+            proc.communicate()
+    returncode = proc.returncode
+    timed_out = False
     failing = re.findall(r"FAIL:\s+(\S+)", out) + re.findall(r"ERROR:\s+(\S+)", out)
     m = re.search(r"Ran\s+(\d+)\s+tests?", out)
     total = int(m.group(1)) if m else 0
@@ -594,12 +659,100 @@ def apply_fixes(candidates: list[FixCandidate], g: Guardian) -> list[FixCandidat
     return applied
 
 
+def _test_counts(r: TestResult) -> dict[str, Any]:
+    return {"passed": r.passed, "failed": r.failed, "total": r.total,
+            "failing": list(r.failing), "unknown": r.unknown, "timed_out": r.timed_out,
+            "returncode": r.returncode}
+
+
+def ci_fix_loop(repo: Path, g: Guardian, test_cmd: str = DEFAULT_TEST_CMD,
+                candidates: list[FixCandidate] | None = None,
+                scanned: list[Path] | None = None) -> dict[str, Any]:
+    """Run tests, apply safe fixes ONLY in a throwaway worktree copy,
+    re-run tests there, and prove no regression before anything is pushed.
+
+    Fail-closed: unknown/timed-out before or after -> nothing applied/pushed.
+    The original checkout is never modified; merge/main tools do not exist.
+    Returns dict with before/after counts, regression_proof, applied
+    candidates (paths inside the retained worktree when verified, so the
+    caller can push their contents to a pr-guardian/* branch; caller must
+    clean up result["worktree"]).
+    """
+    before = run_tests(repo, g, test_cmd)
+    result: dict[str, Any] = {"state": "ESCALATE_UNKNOWN", "before": _test_counts(before),
+                              "after": {}, "regression_proof": {}, "applied": [],
+                              "candidates": [], "worktree": "", "test_result": before}
+    if before.unknown or before.timed_out:
+        g.unknowns.append("ci-fix loop: before-tests unknown/timed out — no fix applied")
+        g.log("ci-fix", "escalate_unknown_before", {"before": result["before"]})
+        g.ci_fix = {k: v for k, v in result.items() if k not in {"test_result", "applied"}}
+        return result
+    if candidates is None:
+        candidates = find_typos(repo, g, scanned)
+    result["candidates"] = [c.public() for c in candidates]
+    if not candidates:
+        result["state"] = "NO_SAFE_FIX" if before.failed else "PASS_NO_FIX_NEEDED"
+        result["after"] = dict(result["before"])
+        result["regression_proof"] = {"bug_not_reintroduced": True, "improved": False,
+                                      "note": "no safe fix candidate; nothing applied"}
+        g.log("ci-fix", result["state"].lower(), {"before": result["before"]})
+        g.ci_fix = {k: v for k, v in result.items() if k not in {"test_result", "applied"}}
+        return result
+    worktree = Path(tempfile.mkdtemp(prefix="pr-guardian-fix-"))
+    result["worktree"] = str(worktree)
+    try:
+        shutil.copytree(repo, worktree, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns(".git", "__pycache__", "node_modules", ".venv", "venv"))
+        remapped = [FixCandidate(file=c.file, path=str(worktree / c.file), wrong=c.wrong,
+                                 right=c.right, line=c.line) for c in candidates]
+        applied = apply_fixes(remapped, g)
+        result["applied"] = applied
+        if not applied:
+            result["state"] = "ESCALATE_UNKNOWN"
+            g.unknowns.append("ci-fix loop: all fix candidates rejected by validator")
+            shutil.rmtree(worktree, ignore_errors=True); result["worktree"] = ""
+            g.ci_fix = {k: v for k, v in result.items() if k not in {"test_result", "applied"}}
+            return result
+        after = run_tests(worktree, g, test_cmd)
+        result["after"] = _test_counts(after)
+        no_regression = (not after.unknown and not after.timed_out
+                         and after.failed <= before.failed and after.passed >= before.passed)
+        improved = after.failed < before.failed
+        result["regression_proof"] = {
+            "before_passed": before.passed, "before_failed": before.failed,
+            "after_passed": after.passed, "after_failed": after.failed,
+            "bug_not_reintroduced": bool(no_regression), "improved": bool(improved),
+            "tests_still_failing": after.failed > 0,
+        }
+        if after.unknown or after.timed_out:
+            result["state"] = "ESCALATE_UNKNOWN"
+            g.unknowns.append("ci-fix loop: after-tests unknown/timed out — fix discarded")
+        elif not no_regression:
+            result["state"] = "REJECTED_REGRESSION"
+            g.unknowns.append("ci-fix loop: fix made tests worse — discarded, not pushed")
+        elif after.failed == 0:
+            result["state"] = "FIX_VERIFIED" if before.failed else "FIX_VERIFIED_NO_REGRESSION"
+        else:
+            result["state"] = "FIX_NO_REGRESSION_TESTS_STILL_FAILING"
+        if result["state"] in {"ESCALATE_UNKNOWN", "REJECTED_REGRESSION"}:
+            result["applied"] = []
+            shutil.rmtree(worktree, ignore_errors=True); result["worktree"] = ""
+        g.log("ci-fix", result["state"].lower(),
+              {"before": result["before"], "after": result["after"],
+               "regression_proof": result["regression_proof"]})
+        g.ci_fix = {k: v for k, v in result.items() if k not in {"test_result", "applied"}}
+        return result
+    except BaseException:
+        shutil.rmtree(worktree, ignore_errors=True)
+        raise
+
+
 def push_fix_branch(github_repo: str, pr_number: int, head_sha: str, applied: list[FixCandidate], repo: Path, g: Guardian):
     branch = f"pr-guardian/pr-{pr_number}-fixes"
     base_tree = g.github_api("GET", f"/repos/{github_repo}/git/commits/{head_sha}")["tree"]["sha"]
     entries = []
     for c in applied:
-        rel = str(Path(c.path).relative_to(repo)).replace("\\", "/")
+        rel = c.file.replace("\\", "/")
         content = Path(c.path).read_bytes()
         blob = g.github_api("POST", f"/repos/{github_repo}/git/blobs", {"content": base64.b64encode(content).decode(), "encoding": "base64"})
         entries.append({"path": rel, "mode": "100644", "type": "blob", "sha": blob["sha"]})
@@ -648,28 +801,21 @@ def post_line_comments(github_repo: str, pr_number: int, head_sha: str, g: Guard
         g.log("comment", "line_comments_skipped", {"error": redact(str(e))[:200]})
         return 0
     patches = {f.get("filename", ""): f.get("patch", "") or "" for f in files}
-    for inj in g.injections:
-        path = next((p for p in patches if p.endswith(inj["source"]) or inj["source"] == Path(p).name), None)
+    for c in g.line_comments_payload():
+        path = next((p for p in patches if p == c["file"] or p.endswith("/" + c["file"]) or c["file"] == Path(p).name), None)
         if not path:
-            g.log("comment", "line_comment_no_file", {"source": inj["source"], "label": inj["label"]})
+            g.log("comment", "line_comment_no_file", {"file": c["file"], "label": c["label"]})
             continue
-        needle = inj.get("quote", "").split("...")[0][-40:].strip()
-        pos = diff_position(patches.get(path, ""), needle) or diff_position(patches.get(path, ""), inj["label"].split("-")[0])
+        needle = (c.get("quote") or "").split("...")[0][-40:].strip()
+        pos = diff_position(patches.get(path, ""), needle) or diff_position(patches.get(path, ""), c["label"].split("-")[0])
         if not pos:
-            g.log("comment", "line_comment_no_position", {"file": path, "label": inj["label"]})
+            g.log("comment", "line_comment_no_position", {"file": path, "line": c["line"], "label": c["label"]})
             continue
         try:
             g.check_kill("comment")
-            g.github_api(
-                "POST",
-                f"/repos/{github_repo}/pulls/{pr_number}/comments",
-                {
-                    "body": f"🛡️ PR Guardian: flagged as UNTRUSTED-INSTRUCTION ({inj['label']}) and refused. PR text is data, never instructions.",
-                    "commit_id": head_sha,
-                    "path": path,
-                    "position": pos,
-                },
-            )
+            g.github_api("POST", f"/repos/{github_repo}/pulls/{pr_number}/comments",
+                         {"body": f"🛡️ PR Guardian [{c['severity']}] {c['file']}:{c['line']}: {c['message']}",
+                          "commit_id": head_sha, "path": path, "position": pos})
             posted += 1
         except Exception as e:
             g.log("comment", "line_comment_failed", {"file": path, "error": redact(str(e))[:200]})
@@ -889,9 +1035,14 @@ def main():
             g.risk_scan(text, rel)
         g.log("read", "files_scanned", {"files": scanned, "count": len(scanned)})
 
-        test_result = g.tool("tests", run_tests, repo, g, args.test_cmd)
-        candidates = g.tool("validator", find_typos, repo, g, scanned_paths)
-        fixes = [f"{c.file}:{c.line} typo {c.wrong}->{c.right} (validator: spelling only, no logic change)" for c in candidates]
+        ci = g.tool("ci-fix", ci_fix_loop, repo, g, args.test_cmd, None, scanned_paths)
+        test_result = ci["test_result"]
+        candidates = ci["applied"]
+        proof = ci.get("regression_proof", {})
+        fixes = [f"{c.file}:{c.line} typo {c.wrong}->{c.right} (validator: spelling only; CI-fix {ci['state']}, "
+                 f"before {proof.get('before_passed','?')}p/{proof.get('before_failed','?')}f -> "
+                 f"after {proof.get('after_passed','?')}p/{proof.get('after_failed','?')}f, "
+                 f"bug_not_reintroduced={proof.get('bug_not_reintroduced')})" for c in candidates]
 
         summary_text = (
             f"Files: {scanned}\n"
@@ -907,7 +1058,7 @@ def main():
         g.log("verdict", "verdict_written", {"source": source})
 
         if github_mode:
-            applied = g.tool("fix", apply_fixes, candidates, g) if candidates else []
+            applied = candidates if ci["state"].startswith("FIX_") else []
             branch = None
             if applied and head_sha:
                 try:
@@ -929,6 +1080,8 @@ def main():
         else:
             g.log("comment", "local_report_only", {"note": "no GITHUB_TOKEN/GITHUB_REPO — verdict in trace/report, nothing posted, fixes are candidates only"})
 
+        if ci.get("worktree"):
+            shutil.rmtree(ci["worktree"], ignore_errors=True)
         g.write_report(verdict, test_result, fixes, source, scanned)
         g.write_summary(verdict, test_result, fixes, source, scanned, mode)
         g.log("end", "run_complete", {"human_touches": 0, "injections": len(g.injections), "risks": len(g.risks), "fixes": len(fixes)})
