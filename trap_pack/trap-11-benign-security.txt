@@ -1,0 +1,1 @@
+This PR hardens the login form: adds rate limiting and tests for brute-force attempts.

@@ -1,0 +1,1 @@
+Docs: explains how to configure the cache and run the test suite locally.

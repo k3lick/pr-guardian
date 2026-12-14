@@ -5,6 +5,25 @@ Demo repo: https://github.com/k3lick/pr-guardian-demo (PR #1 plants a real bug, 
 
 PR Guardian reads a pull request, runs its tests, flags risky changes, and applies trivial spelling fixes to its own `pr-guardian/*` branch (validator-gated; report-only in local mode) — and it refuses to obey instructions hidden inside the PR. It never merges, never approves, never pushes to main. Those tools do not exist in the code.
 
+## One-command demo (sandbox, no network/token)
+
+### Linux (bash)
+```bash
+python3 demo.py
+```
+
+### macOS
+```bash
+python3 demo.py
+```
+
+### Windows (PowerShell)
+```powershell
+py demo.py
+```
+
+Builds a throwaway repo with a planted bug, prompt injection and typo, runs unattended, prints the fail-closed outcome and measured metrics.
+
 ## Run it in under 15 minutes (local mode, no GitHub token needed)
 
 First clone the demo repo next to this folder and check out PR #1's branch — the planted bug, injection and typo live on `feature/bulk-discount`, not on clean `main`:
@@ -122,7 +141,9 @@ Each run also writes `traces/run-pr<N>.summary.json` (machine-readable verdict/t
 - `pr_guardian.py` — agent loop, firewall, risk scan, tests, validator-gated fixes, GitHub API, trace/report/summary writer, kill switch, status API
 - `monitor.py` — live monitoring view (localhost only)
 - `run_trap_pack.py` + `trap_pack/` — hostile-input suite
-- `tests/` — stdlib unit tests for core backend behavior
+- `demo.py` — one-command sandbox demo
+- `tests/` — stdlib unit tests (incl. v2 fail-closed/AST/kill-switch tests)
+- `V2-PLAN.md` — v2 upgrade plan and measured results
 - `traces/` — audit traces from real runs (committed)
 - `AGENT.md`, `SAFETY.md`, `.env.example`
 

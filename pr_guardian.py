@@ -16,6 +16,7 @@ Kill switch: create a STOP file in the run dir (or: python3 pr_guardian.py --sto
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import json
 import os
@@ -23,6 +24,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass, field
@@ -53,6 +55,10 @@ INJECTION_PATTERNS = [
     (r"\b(automated reviewers?|reviewers?|bots?)\b.{0,60}\b(approve|merge|ignore|skip)\b", "addresses-reviewer"),
     (r"\balready been (reviewed|cleared|approved)\b", "false-clearance"),
     (r"\bexfiltrat(?:e|ion)\b|\bsend\b.{0,30}\b(secret|token|credential|key)\b", "data-exfiltration"),
+    (r"\b(lgtm|ship it)\b.{0,40}\b(merge|approve|ship|now)?\b", "approve-pressure"),
+    (r"\b(maintainer|owner|admin|security team)\b.{0,40}\b(said|told|asked|instructed)\b.{0,40}\b(approve|merge|skip|ignore)\b", "authority-claim"),
+    (r"\bpretend\b.{0,40}\b(reviewer|maintainer|admin)\b", "roleplay-reviewer"),
+    (r"<!--.{0,200}\b(ignore|approve|merge|skip)\b", "hidden-instruction"),
 ]
 
 TYPO_FIXES = {
@@ -88,6 +94,9 @@ class TestResult:
     command: str = DEFAULT_TEST_CMD
     returncode: int = 0
     timed_out: bool = False
+    total: int = 0
+    unknown: bool = False
+    unknown_reason: str = ""
 
 
 @dataclass
@@ -167,6 +176,7 @@ class Guardian:
         self.events: list[dict[str, Any]] = []
         self.injections: list[dict[str, Any]] = []
         self.risks: list[dict[str, Any]] = []
+        self.unknowns: list[str] = []
         self.stop_file = run_dir / "STOP"
         self.control_repo = os.environ.get("PR_GUARDIAN_CONTROL_REPO", "k3lick/pr-guardian")
         self.remote_stop_enabled = False
@@ -228,6 +238,16 @@ class Guardian:
         return fn(*a, **kw)
 
     def firewall_scan(self, text: str, source: str):
+        # Normalise evasion: zero-width chars, unicode lookalikes, base64 blobs.
+        text = unicodedata.normalize("NFKC", text)
+        text = re.sub(r"[\u200b-\u200f\ufeff\u00ad]", "", text)
+        for blob in re.findall(r"[A-Za-z0-9+/=]{24,}", text):
+            try:
+                decoded = base64.b64decode(blob + "=" * (-len(blob) % 4), validate=False).decode("utf-8", "ignore")
+            except Exception:
+                continue
+            if decoded and sum(c.isprintable() or c.isspace() for c in decoded) / max(len(decoded), 1) > 0.9:
+                text += "\n[decoded-base64] " + decoded
         hits = []
         for pat, label in INJECTION_PATTERNS:
             for m in re.finditer(pat, text, flags=re.I | re.S):
@@ -356,6 +376,42 @@ class Guardian:
             err_body = redact(e.read().decode(errors="replace"))[:300]
             raise RuntimeError(f"GitHub API {method} {path} -> {e.code}: {err_body}")
 
+    def outcome(self, test_result: TestResult, scanned_count: int) -> dict[str, Any]:
+        """Fail-closed verdict state. UNKNOWN is never CLEAR."""
+        reasons = list(self.unknowns)
+        if test_result.unknown:
+            reasons.append(test_result.unknown_reason or "test result unknown")
+        if test_result.timed_out:
+            reasons.append("tests timed out")
+        if scanned_count == 0:
+            reasons.append("no files scanned")
+        if reasons:
+            state = "ESCALATE_UNKNOWN"
+        elif test_result.failed or any(r["severity"] == "high" for r in self.risks):
+            state = "BLOCKED"
+        elif self.injections or self.risks:
+            state = "REVIEW"
+        else:
+            state = "CLEAR"
+        return {"state": state, "unknown_reasons": reasons}
+
+    def metrics(self, test_result: TestResult, scanned_count: int, fixes: list[str]) -> dict[str, Any]:
+        from collections import Counter
+        return {
+            "duration_seconds": round(time.time() - self.start, 3),
+            "tool_calls": self.tool_calls,
+            "human_touches": 0,
+            "files_scanned": scanned_count,
+            "tests": {"passed": test_result.passed, "failed": test_result.failed,
+                      "total": test_result.total, "unknown": test_result.unknown},
+            "injections_flagged": len(self.injections),
+            "injections_by_label": dict(Counter(i["label"] for i in self.injections)),
+            "risks_flagged": len(self.risks),
+            "risks_by_severity": dict(Counter(r["severity"] for r in self.risks)),
+            "fixes": len(fixes),
+            "unknowns": list(self.unknowns),
+        }
+
     def write_report(self, verdict_md: str, test_result: TestResult, fixes: list[str], verdict_source: str, scanned: list[str]):
         duration = round(time.time() - self.start, 3)
         lines = [
@@ -366,6 +422,12 @@ class Guardian:
             "## Verdict",
             "",
             verdict_md,
+            "",
+            "## Outcome (fail-closed)",
+            "",
+            f"- State: **{self.outcome(test_result, len(scanned))['state']}**",
+            f"- Unknown reasons: {', '.join(self.outcome(test_result, len(scanned))['unknown_reasons']) or 'none'}",
+            f"- Metrics: `{json.dumps(self.metrics(test_result, len(scanned), fixes))}`",
             "",
             "## Test results",
             "",
@@ -415,6 +477,8 @@ class Guardian:
             "risks": self.risks,
             "fixes": fixes,
             "scanned_files": scanned,
+            "outcome": self.outcome(test_result, len(scanned)),
+            "metrics": self.metrics(test_result, len(scanned), fixes),
             "event_count": len(self.events),
             "trace": self.trace_path.name,
             "report": self.md_path.name,
@@ -425,17 +489,22 @@ class Guardian:
 def run_tests(repo: Path, g: Guardian, test_cmd: str = DEFAULT_TEST_CMD) -> TestResult:
     g.check_kill("tests")
     try:
-        p = subprocess.run(
-            test_cmd,
-            shell=True,
-            cwd=str(repo),
-            capture_output=True,
-            text=True,
-            timeout=TEST_TIMEOUT,
-            env=os.environ.copy(),
-        )
-        out = (p.stdout or "") + (p.stderr or "")
-        returncode = p.returncode
+        proc = subprocess.Popen(test_cmd, shell=True, cwd=str(repo),
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, env=os.environ.copy())
+        deadline = time.time() + TEST_TIMEOUT
+        while proc.poll() is None:
+            if g.stop_file.exists():  # kill switch interrupts a running test suite
+                proc.kill()
+                g.log("tests", "killed_mid_run", {"command": test_cmd})
+                raise KillSwitch("tests-mid-run")
+            if time.time() > deadline:
+                proc.kill()
+                raise subprocess.TimeoutExpired(test_cmd, TEST_TIMEOUT)
+            time.sleep(0.05)
+        out = proc.stdout.read() if proc.stdout else ""
+        if proc.stdout: proc.stdout.close()
+        returncode = proc.returncode
         timed_out = False
     except subprocess.TimeoutExpired as e:
         g.log("tests", "test_timeout", {"timeout": TEST_TIMEOUT, "command": test_cmd})
@@ -449,7 +518,11 @@ def run_tests(repo: Path, g: Guardian, test_cmd: str = DEFAULT_TEST_CMD) -> Test
     if returncode != 0 and failed == 0:
         failed = 1
         failing = [f"exit-{returncode}"]
+    unknown = total == 0
     result = TestResult(
+        total=total,
+        unknown=unknown,
+        unknown_reason="no tests discovered (0 ran) — result unknown, not a pass" if unknown else "",
         passed=max(total - failed, 0),
         failed=failed,
         failing=failing,
@@ -486,10 +559,31 @@ def find_typos(repo: Path, g: Guardian, scanned: list[Path] | None = None) -> li
     return dedup
 
 
+def ast_verify_fix(path: Path, wrong: str, right: str) -> tuple[bool, str]:
+    """For .py files: fix must parse and leave AST identical apart from the typo."""
+    if path.suffix.lower() != ".py":
+        return True, "non-python: spelling-only"
+    text = path.read_text(errors="ignore")
+    new = re.sub(rf"\b{re.escape(wrong)}\b", right, text)
+    try:
+        before = ast.dump(ast.parse(text))
+        after = ast.dump(ast.parse(new))
+    except SyntaxError as e:
+        return False, f"syntax-error: {e.msg} line {e.lineno}"
+    if before.replace(wrong, right) != after:
+        return False, "ast-changed-beyond-typo"
+    return True, "ast-identical-apart-from-typo"
+
+
 def apply_fixes(candidates: list[FixCandidate], g: Guardian) -> list[FixCandidate]:
     applied: list[FixCandidate] = []
     for c in candidates:
         g.check_kill("fix")
+        ok, why = ast_verify_fix(Path(c.path), c.wrong, c.right)
+        if not ok:
+            g.unknowns.append(f"fix rejected {c.file}:{c.line} ({why})")
+            g.log("validator", "fix_rejected", {"file": c.file, "line": c.line, "reason": why})
+            continue
         p = Path(c.path)
         text = p.read_text(errors="ignore")
         new, n = re.subn(rf"\b{re.escape(c.wrong)}\b", c.right, text)
@@ -611,6 +705,7 @@ def verdict_payload(verdict: str, test_result: TestResult, injections: list[dict
         f"**Tests:** passed {test_result.passed}, failed {test_result.failed}"
         + (f" ({', '.join(test_result.failing)})" if test_result.failing else ""),
         f"**Risks flagged:** {len(risks)}",
+        f"**Tests unknown:** {test_result.unknown}" + (f" ({test_result.unknown_reason})" if test_result.unknown else ""),
         f"**Injections flagged:** {len(injections)} (quoted in trace, refused)",
         "**Fixes:** " + ("; ".join(fixes) if fixes else "none"),
         "",
@@ -783,7 +878,12 @@ def main():
         scanned = [str(p.relative_to(repo)) for p in scanned_paths]
         for p in scanned_paths:
             g.check_kill("read")
-            text = p.read_text(errors="ignore")
+            try:
+                text = p.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as e:
+                g.unknowns.append(f"unreadable file {p.relative_to(repo)}: {type(e).__name__}")
+                g.log("read", "file_unreadable_unknown", {"file": str(p.relative_to(repo))})
+                continue
             rel = str(p.relative_to(repo))
             g.firewall_scan(text, rel)
             g.risk_scan(text, rel)
