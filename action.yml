@@ -1,0 +1,71 @@
+name: PR Guardian
+description: >-
+  Autonomous PR triage: runs tests, firewall-scans the PR for prompt
+  injection, flags risks with line comments, and pushes validator-passed
+  spelling fixes to a pr-guardian/* branch. Never merges, never
+  approves, never pushes to main.
+author: Obi Emeka (Kel)
+
+inputs:
+  github-token:
+    description: >-
+      Token used to comment on the PR and push the pr-guardian/* fix
+      branch. Defaults to the workflow GITHUB_TOKEN. Set comment: "false"
+      for report-only mode with no token use.
+    required: false
+    default: ${{ github.token }}
+  pr-number:
+    description: Pull request number to triage.
+    required: false
+    default: ${{ github.event.pull_request.number }}
+  test-command:
+    description: Test command run inside the checked-out PR code.
+    required: false
+    default: python3 -m unittest -v
+  repo-path:
+    description: Path to the checked-out PR code.
+    required: false
+    default: "."
+  comment:
+    description: >-
+      "true" posts the verdict + line comments and may push a
+      pr-guardian/* fix branch; "false" is report-only (nothing posted,
+      fixes are candidates in the summary only).
+    required: false
+    default: "true"
+  python-version:
+    description: Python version for the agent (stdlib only, no deps).
+    required: false
+    default: "3.12"
+
+outputs:
+  outcome:
+    description: >-
+      Fail-closed outcome state: CLEAR, REVIEW, BLOCKED or
+      ESCALATE_UNKNOWN (unknown is never CLEAR).
+    value: ${{ steps.run.outputs.outcome }}
+  summary-path:
+    description: Path to the machine-readable run summary JSON.
+    value: ${{ steps.run.outputs.summary-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+    - name: Run PR Guardian
+      id: run
+      shell: bash
+      env:
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_PR_NUMBER: ${{ inputs.pr-number }}
+        INPUT_TEST_COMMAND: ${{ inputs.test-command }}
+        INPUT_REPO_PATH: ${{ inputs.repo-path }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+      run: python3 "${{ github.action_path }}/action_entrypoint.py"
+
+branding:
+  icon: shield
+  color: gray-dark

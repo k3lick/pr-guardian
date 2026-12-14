@@ -62,9 +62,10 @@ and a real failure found by hunting.
    (1.75/100 files); all 4 in sentinai-guardian quoting attack
    examples; 0 FP in the other 189 files. `measure_fp.py`,
    `traces/fp-measurement.json`, tests 31/31, trap pack 12/12.
-5. GitHub App / Action packaging so judges install in one step.
-6. Write-up built on failure #1 above: "My firewall read base64 as
-   gibberish — the attacker didn't need to hide, just encode."
+5. ~~GitHub Action packaging~~ DONE 14 Dec 2026: `action.yml` (composite) + `action_entrypoint.py` (validated inputs, argv subprocess, dry-run, token never printed) + `examples/pr-guardian-workflow.yml` (least-privilege permissions, fork/`pull_request_target` warning). YAML validated, entrypoint dry-run tested.
+6. ~~Write-up~~ DRAFTED 14 Dec 2026 (dev.to-ready, awaiting Kel
+   approval before posting): base64 bypass + zero-width +
+   unknown-as-pass, measured numbers only.
 
 ## Guardrails kept
 Never merges/approves/pushes to main (tools don't exist); fixes only to

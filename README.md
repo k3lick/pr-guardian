@@ -24,6 +24,42 @@ py demo.py
 
 Builds a throwaway repo with a planted bug, prompt injection, typo and an `eval` risk, runs unattended, and prints the fail-closed outcome, measured metrics, CI-fix regression proof and line-comments payload.
 
+## Install as a GitHub Action (one step)
+
+Copy [`examples/pr-guardian-workflow.yml`](examples/pr-guardian-workflow.yml)
+to `.github/workflows/pr-guardian.yml` in your repo. That is the whole
+install — no secrets to create, no app to register; it uses the workflow
+`GITHUB_TOKEN` with least-privilege permissions (`contents: write` for
+the `pr-guardian/*` fix branch only, `pull-requests: write` and
+`issues: write` for comments). It never merges, never approves, never
+pushes to main. Set `comment: "false"` for report-only mode.
+
+Inputs: `github-token`, `pr-number`, `test-command`, `repo-path`,
+`comment`, `python-version`. Outputs: `outcome`
+(`CLEAR`/`REVIEW`/`BLOCKED`/`ESCALATE_UNKNOWN`) and `summary-path`.
+Fork PRs get a read-only token, so comments may fail and be logged;
+the verdict still lands in the summary. Do not use
+`pull_request_target` — it would run untrusted PR code with a write
+token.
+
+Try the entrypoint locally first (dry run, prints the command, posts
+nothing):
+
+### Linux (bash)
+```bash
+INPUT_PR_NUMBER=1 GITHUB_REPOSITORY=you/your-repo python3 action_entrypoint.py --dry-run
+```
+
+### macOS
+```bash
+INPUT_PR_NUMBER=1 GITHUB_REPOSITORY=you/your-repo python3 action_entrypoint.py --dry-run
+```
+
+### Windows (PowerShell)
+```powershell
+$env:INPUT_PR_NUMBER=1; $env:GITHUB_REPOSITORY="you/your-repo"; py action_entrypoint.py --dry-run
+```
+
 ## Measured false-positive rate (14 December 2026)
 
 Corpus, labelled exactly: 8 of the author's own benign repos scanned
@@ -167,7 +203,8 @@ Each run also writes `traces/run-pr<N>.summary.json` (machine-readable verdict/t
 - `run_trap_pack.py` + `trap_pack/` — hostile-input suite
 - `demo.py` — one-command sandbox demo
 - `measure_fp.py` — false-positive measurement on a benign corpus
-- `tests/` — stdlib unit tests (31 measured: v2 fail-closed/AST/kill-switch + CI-fix loop, risk line comments, no-ResourceWarning)
+- `action.yml` + `action_entrypoint.py` + `examples/pr-guardian-workflow.yml` — one-step GitHub Action install
+- `tests/` — stdlib unit tests (39 measured: v2 fail-closed/AST/kill-switch + CI-fix loop, risk line comments, no-ResourceWarning)
 - `V2-PLAN.md` — v2 upgrade plan and measured results
 - `traces/` — audit traces from real runs (committed)
 - `AGENT.md`, `SAFETY.md`, `.env.example`

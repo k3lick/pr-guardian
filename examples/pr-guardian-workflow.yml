@@ -1,0 +1,50 @@
+# PR Guardian — one-step install.
+# Copy this file to .github/workflows/pr-guardian.yml in your repo.
+# That is the whole install: no secrets to create, no app to register.
+#
+# Least-privilege permissions (exactly what the agent uses, no more):
+#   contents: write       push validator-passed fixes to a
+#                         pr-guardian/pr-<N>-fixes branch ONLY
+#   pull-requests: write  summary comment + risk/injection line comments
+#   issues: write         PR conversation comments go through the
+#                         issues API
+# The agent never merges, never approves and never pushes to main —
+# those tools do not exist in the code.
+#
+# Report-only instead? Set comment: "false" below and drop all three
+# permissions to read; nothing will be posted.
+#
+# Note on forks: pull_request runs from forks get a read-only token, so
+# comments/fix-branch pushes will fail and be logged in the trace; the
+# verdict still lands in the job summary artifacts. Do not switch this
+# to pull_request_target to "fix" that — it would run untrusted PR code
+# (the test command) with a write token.
+
+name: PR Guardian
+
+on:
+  pull_request:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  pr-guardian:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the PR
+        uses: actions/checkout@v4
+
+      - name: Run PR Guardian
+        id: guardian
+        # Pin to a release tag once v2 is tagged; until then the
+        # v2-upgrade branch is the tested build (31/31 tests).
+        uses: k3lick/pr-guardian@v2-upgrade
+        with:
+          test-command: python3 -m unittest -v
+          # comment: "false"   # uncomment for report-only mode
+
+      - name: Show outcome
+        run: echo "PR Guardian outcome ${{ steps.guardian.outputs.outcome }}"
