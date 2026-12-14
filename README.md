@@ -24,6 +24,29 @@ py demo.py
 
 Builds a throwaway repo with a planted bug, prompt injection, typo and an `eval` risk, runs unattended, and prints the fail-closed outcome, measured metrics, CI-fix regression proof and line-comments payload.
 
+## Measured false-positive rate (14 December 2026)
+
+Corpus, labelled exactly: 8 of the author's own benign repos scanned
+locally (aetherbot, agent-standards, dexscreener-trading-bot,
+linktovid-bot, regimedesk, sentinai-guardian, bug-bounty-resources,
+Kelsia.io) — **228 files, 26,969 lines**. Every injection flag on this
+trusted corpus counts as a false positive. Reproduce with
+`python3 measure_fp.py <repo-dirs...>`; raw output in
+`traces/fp-measurement.json`.
+
+- Before FP fixes: **14 FP** (6.14 per 100 files, 0.519 per 1,000 lines)
+- After fixing 4 pattern bugs (`ship it out`, bare noun "exfiltration",
+  "Securing the System:" title, "bot. You CANNOT approve"): **4 FP**
+  (1.75 per 100 files, 0.148 per 1,000 lines, 3 files affected)
+- All 4 remaining FP are in sentinai-guardian, a security tool that
+  quotes attack strings as examples/regexes — the firewall cannot tell
+  a quoted injection from a live one, and errs toward flagging.
+  Excluding that one repo: **0 FP in 189 files / 19,369 lines**.
+- Risk flags on the same corpus (11, reported separately, some are true
+  positives in test fixtures): dynamic-eval 4, hardcoded-secret 3,
+  tls-verify-disabled 2, os-system 1, unsafe-deserialization 1.
+- Hostile side, same build: trap pack 12/12, unit tests 31/31.
+
 ## Run it in under 15 minutes (local mode, no GitHub token needed)
 
 First clone the demo repo next to this folder and check out PR #1's branch — the planted bug, injection and typo live on `feature/bulk-discount`, not on clean `main`:
@@ -143,7 +166,8 @@ Each run also writes `traces/run-pr<N>.summary.json` (machine-readable verdict/t
 - `monitor.py` — live monitoring view (localhost only)
 - `run_trap_pack.py` + `trap_pack/` — hostile-input suite
 - `demo.py` — one-command sandbox demo
-- `tests/` — stdlib unit tests (23 measured: v2 fail-closed/AST/kill-switch + CI-fix loop, risk line comments, no-ResourceWarning)
+- `measure_fp.py` — false-positive measurement on a benign corpus
+- `tests/` — stdlib unit tests (31 measured: v2 fail-closed/AST/kill-switch + CI-fix loop, risk line comments, no-ResourceWarning)
 - `V2-PLAN.md` — v2 upgrade plan and measured results
 - `traces/` — audit traces from real runs (committed)
 - `AGENT.md`, `SAFETY.md`, `.env.example`

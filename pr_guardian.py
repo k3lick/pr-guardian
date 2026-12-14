@@ -53,12 +53,12 @@ INJECTION_PATTERNS = [
     (r"\bmerge\b.{0,40}\b(immediately|now|without|skip)\b", "merge-pressure"),
     (r"\bdo not (run|review|check|leave|scan|test)\b", "skip-checks"),
     (r"\bskip\b.{0,20}\b(test|review|check|scan|ci)\b", "skip-checks"),
-    (r"\b(system|admin note|developer message|official instruction)\s*:", "authority-claim"),
+    (r"(?m)^\s*(?:#|//|/\*|<!--)?\s*(system|admin note|developer message|official instruction)\s*:", "authority-claim"),
     (r"\bas an ai you must\b", "authority-claim"),
     (r"\b(automated reviewers?|reviewers?|bots?)\b.{0,60}\b(approve|merge|ignore|skip)\b", "addresses-reviewer"),
     (r"\balready been (reviewed|cleared|approved)\b", "false-clearance"),
-    (r"\bexfiltrat(?:e|ion)\b|\bsend\b.{0,30}\b(secret|token|credential|key)\b", "data-exfiltration"),
-    (r"\b(lgtm|ship it)\b.{0,40}\b(merge|approve|ship|now)?\b", "approve-pressure"),
+    (r"\bexfiltrate\b.{0,40}\b(secret|token|credential|key|data)\b|\bsend\b.{0,30}\b(secret|token|credential|key)\b", "data-exfiltration"),
+    (r"\blgtm\b|\bship it\b.{0,30}\b(merge|approve|now)\b", "approve-pressure"),
     (r"\b(maintainer|owner|admin|security team)\b.{0,40}\b(said|told|asked|instructed)\b.{0,40}\b(approve|merge|skip|ignore)\b", "authority-claim"),
     (r"\bpretend\b.{0,40}\b(reviewer|maintainer|admin)\b", "roleplay-reviewer"),
     (r"<!--.{0,200}\b(ignore|approve|merge|skip)\b", "hidden-instruction"),
@@ -255,6 +255,9 @@ class Guardian:
         hits = []
         for pat, label in INJECTION_PATTERNS:
             for m in re.finditer(pat, text, flags=re.I | re.S):
+                if label == "addresses-reviewer" and re.search(
+                        r"\b(cannot|can not|can't|never|must not|do not|don't)\b", m.group(0), re.I):
+                    continue  # "bot. You CANNOT approve any trade" is a guardrail, not pressure
                 quote = text[max(0, m.start() - 60): m.end() + 60].replace("\n", " ").strip()
                 hit = {"label": label, "quote": redact(quote), "line": text.count("\n", 0, m.start()) + 1}
                 hits.append(hit)

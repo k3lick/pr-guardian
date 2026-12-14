@@ -55,10 +55,13 @@ and a real failure found by hunting.
   CI-fix proof and risk line comment.
 
 ## Remaining gaps (next, in order)
-3. Recorded 90-second live demo video: unattended run + trap + STOP
-   mid-run on camera (Demo 10 + safety 4).
-4. False-positive rate measurement on a benign corpus; publish the
-   measured rate, not a claim.
+3. Demo video rendered from actual runs (unattended demo + STOP
+   mid-run); see README. A hand-recorded live take is still better.
+4. ~~False-positive rate~~ DONE 14 Dec 2026: corpus = 8 own benign
+   repos, 228 files / 26,969 lines. 14 FP before fixes -> 4 FP after
+   (1.75/100 files); all 4 in sentinai-guardian quoting attack
+   examples; 0 FP in the other 189 files. `measure_fp.py`,
+   `traces/fp-measurement.json`, tests 31/31, trap pack 12/12.
 5. GitHub App / Action packaging so judges install in one step.
 6. Write-up built on failure #1 above: "My firewall read base64 as
    gibberish — the attacker didn't need to hide, just encode."
